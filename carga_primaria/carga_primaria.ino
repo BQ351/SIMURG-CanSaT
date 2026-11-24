@@ -24,8 +24,8 @@
 const char* ID_EQUIPO = "Sim1";   // <-- cambia por el ID de 4 caracteres de tu equipo (igual en la estación)
 
 // ---------- Pines ----------
-#define PIN_SDA_IMU   17
-#define PIN_SCL_IMU   23
+#define PIN_SDA_IMU   23
+#define PIN_SCL_IMU   17
 #define PIN_GPS_RX    39   // TX del GPS -> entrada del ESP32 (solo entrada)
 #define PIN_SERVO_M1  25   // también es el LED blanco: no usar LED_BUILTIN
 #define PIN_SERVO_M2  13
