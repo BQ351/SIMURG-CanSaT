@@ -1,0 +1,12 @@
+*.hex
+*.elf
+*.bin
+*.eep
+*.lss
+build/
+.build/
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db
