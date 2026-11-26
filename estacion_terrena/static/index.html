@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SIMURG CanSat — Ground Station</title>
+  <link rel="icon" type="image/jpeg" href="/static/logo.jpg" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- Leaflet Maps -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <style>
+    body {
+      background-color: #0b0f19;
+      color: #e2e8f0;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    }
+    .card {
+      background: rgba(17, 24, 39, 0.88);
+      border: 1px solid rgba(55, 65, 81, 0.65);
+      border-radius: 0.75rem;
+      backdrop-filter: blur(8px);
+    }
+    #map {
+      height: 360px;
+      width: 100%;
+      border-radius: 0.5rem;
+      z-index: 10;
+    }
+    .pulse-dot {
+      animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.15); }
+    }
+  </style>
+</head>
+<body class="min-h-screen p-4 md:p-6">
+
+  <!-- HEADER -->
+  <header class="card p-4 mb-5 flex flex-wrap items-center justify-between gap-4">
+    <div class="flex items-center gap-3">
+      <img src="/static/logo.jpg" alt="SIMURG Logo" class="w-12 h-12 rounded-lg object-cover border border-cyan-500/40 shadow-md" />
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-xl font-bold tracking-wide text-white">SIMURG — CANSAT GROUND STATION</h1>
+          <span id="val-id" class="px-2 py-0.5 text-xs font-mono rounded bg-cyan-950 text-cyan-300 border border-cyan-700/50">Sim1</span>
+        </div>
+        <p class="text-xs text-slate-400">Heltec LoRa 915 MHz • Telemetría Oficial 12 Campos + Comandos Bidireccionales</p>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-3 text-xs md:text-sm">
+      <!-- Estado de Vuelo (TIERRA / ASCENSO / DESCENSO / ATERRIZADO) -->
+      <div id="flight-badge" class="px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700 font-semibold text-cyan-300">
+        🚀 ESTADO: <span id="val-estado">TIERRA</span>
+      </div>
+
+      <!-- Estado Servo Liberación -->
+      <div id="servo-badge" class="px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700 font-medium text-slate-300">
+        🔒 SERVO: <span id="val-liberado">SUJETANDO</span>
+      </div>
+
+      <!-- Estado Enlace Carga 2 -->
+      <div id="sec-badge" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700">
+        <span id="sec-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+        <span id="sec-status" class="font-medium text-slate-300">Carga 2: Esperando</span>
+      </div>
+
+      <!-- Estado WebSocket -->
+      <div class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700">
+        <span id="ws-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 pulse-dot"></span>
+        <span id="ws-status" class="font-medium text-slate-300">Conectando...</span>
+      </div>
+
+      <!-- Paquete y Tiempo -->
+      <div class="px-3 py-1.5 rounded-lg bg-cyan-950/60 border border-cyan-700/50 text-cyan-300 font-mono">
+        PKT #<span id="val-pkt" class="font-bold text-white">--</span>
+        <span class="text-slate-400 ml-1">(<span id="val-tiempo">0.0</span>s)</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- PANEL DE COMANDOS LORA (definidos en estacion_terrena.ino) & RADIO -->
+  <section class="card p-4 mb-5 flex flex-wrap items-center justify-between gap-4">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-xs font-semibold uppercase tracking-wider text-slate-400 mr-2">📡 Telemando LoRa:</span>
+      <button onclick="sendCommand('RELEASE')" class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs shadow transition">
+        🔓 RELEASE (Liberar C2)
+      </button>
+      <button onclick="sendCommand('LOCK')" class="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs shadow transition">
+        🔒 LOCK (Bloquear Servo)
+      </button>
+      <button onclick="sendCommand('ZERO')" class="px-3.5 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white font-semibold text-xs shadow transition">
+        🎯 ZERO (Calibrar 0m en Tierra)
+      </button>
+      <button onclick="sendCommand('PING')" class="px-3.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 font-semibold text-xs border border-slate-600 transition">
+        📶 PING
+      </button>
+      <span id="cmd-feedback" class="text-xs font-mono text-cyan-300 ml-2"></span>
+    </div>
+
+    <!-- Métricas de Radio LoRa (de la línea # RSSI=... de estacion_terrena.ino) -->
+    <div class="flex flex-wrap items-center gap-4 text-xs font-mono text-slate-300">
+      <div>RSSI: <span id="val-rssi" class="font-bold text-white">--</span> dBm</div>
+      <div>SNR: <span id="val-snr" class="font-bold text-white">--</span> dB</div>
+      <div>RX: <span id="val-rx" class="font-bold text-emerald-400">0</span></div>
+      <div>Perdidos: <span id="val-lost" class="font-bold text-rose-400">0</span> (<span id="val-loss-pct">0.0</span>%)</div>
+    </div>
+  </section>
+
+  <!-- KPI CARDS -->
+  <section class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-5">
+    <!-- Altitud Barométrica -->
+    <div class="card p-4">
+      <div class="text-xs uppercase tracking-wider text-slate-400 mb-1">Altitud Baro (Prim)</div>
+      <div class="text-2xl font-bold text-cyan-400 font-mono"><span id="val-alt">--</span> <span class="text-sm font-normal text-slate-400">m</span></div>
+      <div class="text-[11px] text-slate-400 font-mono mt-1">GPS1: <span id="val-alt-gps1">--</span> m</div>
+    </div>
+
+    <!-- Presión Atmosférica -->
+    <div class="card p-4">
+      <div class="text-xs uppercase tracking-wider text-slate-400 mb-1">Presión BMP280</div>
+      <div class="text-2xl font-bold text-emerald-400 font-mono"><span id="val-pres">--</span> <span class="text-sm font-normal text-slate-400">Pa</span></div>
+      <div class="text-[11px] text-slate-400 font-mono mt-1"><span id="val-pres-hpa">--</span> hPa</div>
+    </div>
+
+    <!-- Temperatura -->
+    <div class="card p-4">
+      <div class="text-xs uppercase tracking-wider text-slate-400 mb-1">Temperatura</div>
+      <div class="text-2xl font-bold text-amber-400 font-mono"><span id="val-temp">--</span> <span class="text-sm font-normal text-slate-400">°C</span></div>
+    </div>
+
+    <!-- GPS Primaria -->
+    <div class="card p-4">
+      <div class="text-xs uppercase tracking-wider text-cyan-400 mb-1">GPS Carga Primaria</div>
+      <div class="text-xs font-mono text-slate-200">LAT: <span id="val-lat-p">--</span></div>
+      <div class="text-xs font-mono text-slate-200 mt-0.5">LON: <span id="val-lon-p">--</span></div>
+    </div>
+
+    <!-- GPS Secundaria -->
+    <div class="card p-4">
+      <div class="text-xs uppercase tracking-wider text-purple-400 mb-1">GPS Carga Secundaria</div>
+      <div class="text-xs font-mono text-slate-200">LAT: <span id="val-lat-s">--</span></div>
+      <div class="text-xs font-mono text-slate-200 mt-0.5">LON: <span id="val-lon-s">--</span></div>
+      <div class="text-[11px] text-slate-400 font-mono mt-0.5">ALT2: <span id="val-alt-gps2">--</span> m</div>
+    </div>
+
+    <!-- Distancia entre cargas -->
+    <div class="card p-4">
+      <div class="text-xs uppercase tracking-wider text-slate-400 mb-1">Separación 2D</div>
+      <div class="text-2xl font-bold text-purple-400 font-mono"><span id="val-dist">--</span> <span class="text-sm font-normal text-slate-400">m</span></div>
+      <div class="text-[11px] text-slate-400 font-mono mt-1">Edad C2: <span id="val-c2-edad">--</span>s</div>
+    </div>
+  </section>
+
+  <!-- MAP & CHARTS GRID -->
+  <section class="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-5">
+    <!-- Mapa GPS Dual -->
+    <div class="card p-4 lg:col-span-5 flex flex-col justify-between">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300">📍 Posición GPS en Vivo</h2>
+        <div class="flex items-center gap-3 text-xs">
+          <span class="flex items-center gap-1 text-cyan-400">● Primaria (C1)</span>
+          <span class="flex items-center gap-1 text-purple-400">● Secundaria (C2)</span>
+        </div>
+      </div>
+      <div id="map"></div>
+    </div>
+
+    <!-- Gráficas en tiempo real -->
+    <div class="lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-4">
+      <!-- Gráfica Altitud -->
+      <div class="card p-4">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">📈 Altitud Barométrica (m)</h2>
+        <div class="h-36">
+          <canvas id="chartAlt"></canvas>
+        </div>
+      </div>
+
+      <!-- Gráfica Temperatura -->
+      <div class="card p-4">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">🌡️ Temperatura (°C)</h2>
+        <div class="h-36">
+          <canvas id="chartTemp"></canvas>
+        </div>
+      </div>
+
+      <!-- Gráfica Presión -->
+      <div class="card p-4 md:col-span-2">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">⏲️ Presión Atmosférica (Pa)</h2>
+        <div class="h-36">
+          <canvas id="chartPres"></canvas>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CONSOLA DE DIAGNÓSTICO SERIAL & LINKS -->
+  <section class="card p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-xs text-slate-400">
+    <div class="font-mono truncate max-w-full">
+      <span class="text-slate-500">Último evento / trama:</span>
+      <span id="raw-json" class="text-cyan-300 ml-2">Esperando paquetes de la Heltec...</span>
+    </div>
+    <div class="flex items-center gap-3 shrink-0">
+      <a href="/api/telemetria" target="_blank" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">JSON Actual</a>
+      <a href="/api/telemetria/historial" target="_blank" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">Historial (200)</a>
+      <a href="/api/logs" target="_blank" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">Logs Heltec (#)</a>
+      <a href="/docs" target="_blank" class="px-2.5 py-1 rounded bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-800">Swagger /docs</a>
+    </div>
+  </section>
+
+  <script>
+    // ==========================================
+    // ENVÍO DE COMANDOS (RELEASE, LOCK, ZERO, PING)
+    // ==========================================
+    async function sendCommand(cmd) {
+      if (cmd === 'RELEASE' && !confirm('¿Seguro que deseas enviar la orden RELEASE para abrir el servo de la Carga Secundaria?')) {
+        return;
+      }
+      const fb = document.getElementById('cmd-feedback');
+      fb.textContent = `Enviando ${cmd}...`;
+      try {
+        const res = await fetch('/api/comando', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: cmd })
+        });
+        const out = await res.json();
+        if (res.ok) {
+          fb.textContent = `✔ Orden ${cmd} enviada`;
+        } else {
+          fb.textContent = `✖ ${out.detail || 'Error'}`;
+        }
+      } catch (e) {
+        fb.textContent = `✖ Error de red`;
+      }
+    }
+
+    // ==========================================
+    // CONFIGURACIÓN DE GRÁFICAS (Chart.js)
+    // ==========================================
+    const MAX_POINTS = 60;
+
+    function createChart(ctx, label, borderColor, bgColor) {
+      return new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: [],
+          datasets: [{
+            label: label,
+            data: [],
+            borderColor: borderColor,
+            backgroundColor: bgColor,
+            borderWidth: 2,
+            pointRadius: 0,
+            tension: 0.25,
+            fill: true
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: {
+              ticks: { color: '#64748b', maxTicksLimit: 6, font: { size: 10 } },
+              grid: { color: 'rgba(51, 65, 85, 0.25)' }
+            },
+            y: {
+              ticks: { color: '#94a3b8', font: { size: 10 } },
+              grid: { color: 'rgba(51, 65, 85, 0.25)' }
+            }
+          }
+        }
+      });
+    }
+
+    const chartAlt = createChart(document.getElementById('chartAlt'), 'Altitud (m)', '#22d3ee', 'rgba(34, 211, 238, 0.12)');
+    const chartTemp = createChart(document.getElementById('chartTemp'), 'Temp (°C)', '#fbbf24', 'rgba(251, 191, 36, 0.12)');
+    const chartPres = createChart(document.getElementById('chartPres'), 'Presión (Pa)', '#34d399', 'rgba(52, 211, 153, 0.12)');
+
+    function pushChartData(chart, label, value) {
+      chart.data.labels.push(label);
+      chart.data.datasets[0].data.push(value);
+      if (chart.data.labels.length > MAX_POINTS) {
+        chart.data.labels.shift();
+        chart.data.datasets[0].data.shift();
+      }
+      chart.update('none');
+    }
+
+    // ==========================================
+    // MAPA GPS (Leaflet)
+    // ==========================================
+    const map = L.map('map').setView([25.1932, -99.8241], 16);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      attribution: '&copy; OpenStreetMap & CartoDB'
+    }).addTo(map);
+
+    const primMarker = L.circleMarker([25.1932, -99.8241], {
+      radius: 8, color: '#22d3ee', fillColor: '#06b6d4', fillOpacity: 0.9
+    }).addTo(map).bindPopup('Carga Primaria (C1)');
+
+    const secMarker = L.circleMarker([25.1935, -99.8245], {
+      radius: 8, color: '#c084fc', fillColor: '#9333ea', fillOpacity: 0.9
+    }).addTo(map).bindPopup('Carga Secundaria (C2)');
+
+    const primPath = L.polyline([], { color: '#22d3ee', weight: 2, opacity: 0.7 }).addTo(map);
+    const secPath = L.polyline([], { color: '#c084fc', weight: 2, opacity: 0.7, dashArray: '4, 4' }).addTo(map);
+    let mapCentered = false;
+
+    function haversineMeters(lat1, lon1, lat2, lon2) {
+      if ((lat1 === 0 && lon1 === 0) || (lat2 === 0 && lon2 === 0)) return 0;
+      const R = 6371000;
+      const toRad = d => d * Math.PI / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    // ==========================================
+    // ACTUALIZACIÓN DE UI CON CADA PAQUETE
+    // ==========================================
+    let lastPlottedPkt = null;
+
+    function updateTelemetryUI(data, updateCharts = true) {
+      if (!data || !data.primaria || !data.secundaria) return;
+
+      const p = data.primaria;
+      const s = data.secundaria;
+      const r = data.radio || {};
+
+      if (data.id) document.getElementById('val-id').textContent = data.id;
+      document.getElementById('val-pkt').textContent = data.pkt;
+      if (data.tiempo_s !== undefined) {
+        document.getElementById('val-tiempo').textContent = Number(data.tiempo_s).toFixed(1);
+      }
+
+      document.getElementById('val-alt').textContent = Number(p.alt).toFixed(1);
+      document.getElementById('val-alt-gps1').textContent = p.alt_gps !== undefined ? Number(p.alt_gps).toFixed(1) : '--';
+      if (p.presion_pa !== undefined) {
+        document.getElementById('val-pres').textContent = p.presion_pa;
+        document.getElementById('val-pres-hpa').textContent = (p.presion_pa / 100).toFixed(1);
+      }
+      document.getElementById('val-temp').textContent = Number(p.temp).toFixed(1);
+
+      document.getElementById('val-lat-p').textContent = Number(p.lat).toFixed(6);
+      document.getElementById('val-lon-p').textContent = Number(p.lon).toFixed(6);
+      document.getElementById('val-lat-s').textContent = Number(s.lat).toFixed(6);
+      document.getElementById('val-lon-s').textContent = Number(s.lon).toFixed(6);
+      document.getElementById('val-alt-gps2').textContent = s.alt_gps !== undefined ? Number(s.alt_gps).toFixed(1) : '--';
+
+      const dist = haversineMeters(p.lat, p.lon, s.lat, s.lon);
+      document.getElementById('val-dist').textContent = dist.toFixed(1);
+
+      // Diagnóstico Radio LoRa y Estado de Vuelo
+      if (r.rssi !== null && r.rssi !== undefined) document.getElementById('val-rssi').textContent = r.rssi;
+      if (r.snr !== null && r.snr !== undefined) document.getElementById('val-snr').textContent = r.snr;
+      if (r.rx_count !== undefined) document.getElementById('val-rx').textContent = r.rx_count;
+      if (r.lost_count !== undefined) document.getElementById('val-lost').textContent = r.lost_count;
+      if (r.loss_pct !== undefined) document.getElementById('val-loss-pct').textContent = Number(r.loss_pct).toFixed(1);
+      if (r.c2_edad_s !== undefined) document.getElementById('val-c2-edad').textContent = r.c2_edad_s;
+
+      if (r.estado_nombre) {
+        document.getElementById('val-estado').textContent = r.estado_nombre;
+      }
+      const servoBadge = document.getElementById('servo-badge');
+      const valLiberado = document.getElementById('val-liberado');
+      if (r.liberado) {
+        valLiberado.textContent = 'LIBERADA';
+        servoBadge.className = 'px-3 py-1.5 rounded-full bg-emerald-950/80 border border-emerald-600 font-semibold text-emerald-300';
+      } else {
+        valLiberado.textContent = 'SUJETANDO';
+        servoBadge.className = 'px-3 py-1.5 rounded-full bg-slate-800 border border-slate-700 font-medium text-slate-300';
+      }
+
+      // Estado del enlace con la carga secundaria
+      const secDot = document.getElementById('sec-dot');
+      const secStatus = document.getElementById('sec-status');
+      const secBadge = document.getElementById('sec-badge');
+      if (s.enlace_activo) {
+        secDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 pulse-dot';
+        secStatus.textContent = 'Carga 2: Enlace Activo';
+        secStatus.className = 'font-medium text-emerald-300';
+        secBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-950/60 border border-emerald-700/60';
+      } else {
+        secDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
+        secStatus.textContent = 'Carga 2: Sin Fix / Últ. GPS';
+        secStatus.className = 'font-medium text-rose-300';
+        secBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-full bg-rose-950/60 border border-rose-700/60';
+      }
+
+      // Actualizar Mapa solo si las coordenadas no son (0,0)
+      if (p.lat !== 0 || p.lon !== 0) {
+        const posP = [p.lat, p.lon];
+        primMarker.setLatLng(posP);
+        primPath.addLatLng(posP);
+        if (!mapCentered) {
+          map.setView(posP, 16);
+          mapCentered = true;
+        }
+      }
+      if (s.lat !== 0 || s.lon !== 0) {
+        const posS = [s.lat, s.lon];
+        secMarker.setLatLng(posS);
+        secPath.addLatLng(posS);
+      }
+
+      // Actualizar Gráficas solo cuando cambia el número de paquete
+      if (updateCharts && data.pkt !== lastPlottedPkt) {
+        lastPlottedPkt = data.pkt;
+        const label = `#${data.pkt}`;
+        pushChartData(chartAlt, label, p.alt);
+        pushChartData(chartTemp, label, p.temp);
+        pushChartData(chartPres, label, p.presion_pa !== undefined ? p.presion_pa : 101325);
+      }
+
+      if (r.last_event && r.last_event !== 'Esperando conexión serial...') {
+        document.getElementById('cmd-feedback').textContent = r.last_event;
+      }
+      document.getElementById('raw-json').textContent = JSON.stringify(data);
+    }
+
+    // ==========================================
+    // CARGA DE HISTORIAL + CONEXIÓN WEBSOCKET
+    // ==========================================
+    async function loadInitialHistory() {
+      try {
+        const res = await fetch('/api/telemetria/historial');
+        const history = await res.json();
+        if (Array.isArray(history) && history.length > 0) {
+          const slice = history.slice(-MAX_POINTS);
+          slice.forEach(pkt => {
+            const label = `#${pkt.pkt}`;
+            chartAlt.data.labels.push(label);
+            chartAlt.data.datasets[0].data.push(pkt.primaria.alt);
+            chartTemp.data.labels.push(label);
+            chartTemp.data.datasets[0].data.push(pkt.primaria.temp);
+            chartPres.data.labels.push(label);
+            chartPres.data.datasets[0].data.push(pkt.primaria.presion_pa || 101325);
+            if (pkt.primaria.lat !== 0 || pkt.primaria.lon !== 0) {
+              primPath.addLatLng([pkt.primaria.lat, pkt.primaria.lon]);
+            }
+            if (pkt.secundaria.lat !== 0 || pkt.secundaria.lon !== 0) {
+              secPath.addLatLng([pkt.secundaria.lat, pkt.secundaria.lon]);
+            }
+          });
+          chartAlt.update('none');
+          chartTemp.update('none');
+          chartPres.update('none');
+          updateTelemetryUI(slice[slice.length - 1], false);
+        }
+      } catch (e) {
+        console.warn('No se pudo cargar el historial inicial:', e);
+      }
+    }
+
+    function connectWebSocket() {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${window.location.host}/ws/telemetria`;
+      const ws = new WebSocket(wsUrl);
+
+      const wsDot = document.getElementById('ws-dot');
+      const wsStatus = document.getElementById('ws-status');
+
+      ws.onopen = () => {
+        wsDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 pulse-dot';
+        wsStatus.textContent = 'WebSocket en Vivo';
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          updateTelemetryUI(data, true);
+        } catch (err) {
+          console.error('Error parseando mensaje WS:', err);
+        }
+      };
+
+      ws.onclose = () => {
+        wsDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
+        wsStatus.textContent = 'Reconectando WS...';
+        setTimeout(connectWebSocket, 2000);
+      };
+    }
+
+    loadInitialHistory().then(connectWebSocket);
+  </script>
+</body>
+</html>

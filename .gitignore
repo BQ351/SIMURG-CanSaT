@@ -10,3 +10,7 @@ build/
 *~
 .DS_Store
 Thumbs.db
+venv/
+__pycache__/
+logs/
+*.pyc
