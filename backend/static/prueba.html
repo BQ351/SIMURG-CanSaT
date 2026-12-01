@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CanSat - prueba del backend</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --tx:#1d2330; --mut:#6b7280; --ok:#15803d; --mal:#b91c1c; --bd:#e3e6eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171c; --card:#1d2128; --tx:#e6e8eb; --mut:#9aa1ab; --ok:#4ade80; --mal:#f87171; --bd:#2c313a; } }
+  body { margin:0; font:15px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--tx); }
+  main { max-width:900px; margin:0 auto; padding:16px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .mut { color:var(--mut); font-size:13px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin:16px 0; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:8px; padding:12px 14px; }
+  .card h2 { font-size:13px; font-weight:600; color:var(--mut); margin:0 0 8px; text-transform:uppercase; letter-spacing:.04em; }
+  .fila { display:flex; justify-content:space-between; padding:2px 0; font-variant-numeric:tabular-nums; }
+  .ok { color:var(--ok); font-weight:600; } .mal { color:var(--mal); font-weight:600; }
+  button { font:inherit; padding:6px 12px; border-radius:6px; border:1px solid var(--bd); background:var(--card); color:var(--tx); cursor:pointer; }
+  pre { background:var(--card); border:1px solid var(--bd); border-radius:8px; padding:12px; overflow:auto; font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Estación terrena CanSat</h1>
+  <div class="mut">Página de prueba del backend. WebSocket: <span id="ws">conectando…</span> · <a href="/docs">/docs</a></div>
+
+  <div class="grid">
+    <div class="card"><h2>Carga primaria</h2>
+      <div class="fila"><span>Paquete</span><span id="pkt">–</span></div>
+      <div class="fila"><span>Altitud</span><span id="alt">–</span></div>
+      <div class="fila"><span>Temperatura</span><span id="temp">–</span></div>
+      <div class="fila"><span>Lat / Lon</span><span id="pos1">–</span></div>
+      <div class="fila"><span>Aceleración Z</span><span id="az">–</span></div>
+    </div>
+    <div class="card"><h2>Carga secundaria</h2>
+      <div class="fila"><span>Enlace</span><span id="enl">–</span></div>
+      <div class="fila"><span>Lat / Lon</span><span id="pos2">–</span></div>
+    </div>
+    <div class="card"><h2>Backend</h2>
+      <div class="fila"><span>Fuente</span><span id="fuente">–</span></div>
+      <div class="fila"><span>Recibidos / descartados</span><span id="cuenta">–</span></div>
+      <div class="fila"><span>RSSI</span><span id="rssi">–</span></div>
+      <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap">
+        <button data-o="PING">PING</button><button data-o="ZERO">ZERO</button>
+        <button data-o="LOCK">LOCK</button><button data-o="RELEASE">RELEASE</button>
+        <button data-o="LOCK2">LOCK2 (M2)</button><button data-o="RELEASE2">RELEASE2 (M2)</button>
+      </div>
+      <div class="mut" id="resp"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px"><h2>Eventos de la misión</h2>
+    <div id="eventos" class="mut">–</div>
+  </div>
+
+  <div class="mut">Último JSON recibido</div>
+  <pre id="json">–</pre>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const f = (v, d) => v === null || v === undefined ? "–" : Number(v).toFixed(d);
+
+function pintar(d) {
+  const p = d.primaria, s = d.secundaria;
+  $("pkt").textContent = d.pkt;
+  $("alt").textContent = f(p.alt, 1) + " m";
+  $("temp").textContent = f(p.temp, 1) + " °C";
+  $("pos1").textContent = f(p.lat, 5) + ", " + f(p.lon, 5);
+  $("az").textContent = p.az === null ? "no se transmite" : f(p.az, 2) + " m/s²";
+  $("pos2").textContent = f(s.lat, 5) + ", " + f(s.lon, 5);
+  $("enl").textContent = s.enlace_activo ? "activo" : "perdido (última posición)";
+  $("enl").className = s.enlace_activo ? "ok" : "mal";
+  $("json").textContent = JSON.stringify(d, null, 2);
+}
+
+function conectar() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => { $("ws").textContent = "conectado"; $("ws").className = "ok"; };
+  ws.onmessage = e => pintar(JSON.parse(e.data));
+  ws.onclose = () => { $("ws").textContent = "desconectado, reintentando…"; $("ws").className = "mal"; setTimeout(conectar, 2000); };
+}
+conectar();
+
+async function estado() {
+  try {
+    const r = await (await fetch("/api/estado")).json();
+    $("fuente").textContent = r.fuente + (r.serial_conectado ? "" : " (sin conexión)");
+    $("cuenta").textContent = r.recibidos + " / " + r.descartados;
+    $("rssi").textContent = r.rssi === null ? "–" : r.rssi + " dBm";
+  } catch (e) {}
+  try {
+    const ev = await (await fetch("/api/eventos")).json();
+    const caja = $("eventos");
+    caja.replaceChildren(...ev.map(x => {
+      const fila = document.createElement("div");
+      fila.className = "fila";
+      const a = document.createElement("span"), b = document.createElement("span");
+      a.textContent = x.hora_local.slice(11) + "  " + x.evento;
+      b.textContent = x.alt === null ? "" : f(x.alt, 1) + " m";
+      fila.append(a, b);
+      return fila;
+    }));
+  } catch (e) {}
+}
+setInterval(estado, 2000); estado();
+
+document.querySelectorAll("button[data-o]").forEach(b => b.onclick = async () => {
+  const r = await fetch("/api/comando", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ orden: b.dataset.o }) });
+  const j = await r.json();
+  $("resp").textContent = r.ok ? "Enviado: " + j.enviado : "Error: " + j.detail;
+});
+</script>
+</body>
+</html>
